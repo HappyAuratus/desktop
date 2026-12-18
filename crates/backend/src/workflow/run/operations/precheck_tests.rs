@@ -1439,6 +1439,53 @@ async fn resume_checks_only_dependencies_that_can_dispatch_again() {
                                 .code(),
                             "workflow_skill_not_found",
                         );
+                        // A second snapshot switch can retain the same deferred reference
+                        // even though it is no longer a newly introduced reference.
+                        let workflow_repo =
+                            ora_db::SqliteWorkflowRepository::new(fixture.runs.pool.clone());
+                        let workflow_id = ora_domain::WorkflowId::new(&fixture.seeded.workflow_id);
+                        let mut third_graph: serde_json::Value =
+                            serde_json::from_str(&graph).unwrap();
+                        third_graph["nodes"][2]["data"]["agentConfig"]["prompt"] =
+                            serde_json::json!("retry again");
+                        workflow_repo
+                            .update_draft(&workflow_id, third_graph.to_string(), 40)
+                            .unwrap();
+                        workflow_repo
+                            .publish_snapshot(
+                                &workflow_id,
+                                ora_domain::WorkflowSnapshotId::new("snapshot-3"),
+                                "v3".into(),
+                                41,
+                            )
+                            .unwrap();
+                        let historical = fixture
+                            .get(&run_id)
+                            .nodes
+                            .into_iter()
+                            .find(|node| node.node_id == node_id)
+                            .unwrap();
+                        let again = fixture.runs.resume_from_failure(ResumeWorkflowRunRequest {
+                            run_id: run_id.clone(), rollback: None, snapshot_id: Some("snapshot-3".to_string()),
+                        }).expect("unchanged deferred history remains irrelevant after a second snapshot switch");
+                        assert_eq!(again.run.snapshot_id, "snapshot-3");
+                        assert_eq!(
+                            fixture
+                                .get(&run_id)
+                                .nodes
+                                .into_iter()
+                                .find(|node| node.node_id == node_id),
+                            Some(historical)
+                        );
+                        if fixture.get(&run_id).run.status == WorkflowRunStatus::Running {
+                            fixture
+                                .runs
+                                .cancel(CancelWorkflowRunRequest {
+                                    run_id: run_id.clone(),
+                                })
+                                .await
+                                .unwrap();
+                        }
                         fixture
                             .install_skill_plugin("review-pack", "code_review")
                             .await;
