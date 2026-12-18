@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import {
@@ -52,7 +52,18 @@ function formatOriginLabel(origin: string, t: TFunction): string {
  * Displays every script node's full content (inline code or workspace file path + content) and
  * execution configuration, then submits the exact reviewed fingerprints before continuing.
  */
-export function ScriptConfirmationDialog({
+export function ScriptConfirmationDialog(props: ScriptConfirmationDialogProps) {
+  if (!props.open) return null;
+  const scope = JSON.stringify([
+    props.runId,
+    props.intent,
+    props.snapshotId,
+    props.previewId,
+  ]);
+  return <ScriptConfirmationDialogContent key={scope} {...props} />;
+}
+
+function ScriptConfirmationDialogContent({
   open,
   runId,
   intent,
@@ -66,18 +77,13 @@ export function ScriptConfirmationDialog({
   const confirmScripts = useConfirmWorkflowRunScripts();
   const [error, setError] = useState<string | null>(null);
   const [continuing, setContinuing] = useState(false);
-  const [seedKey, setSeedKey] = useState<string | null>(null);
-
-  const nextSeedKey = open
-    ? `${runId}:${intent ?? ""}:${snapshotId ?? ""}:${previewId ?? ""}`
-    : null;
-  if (nextSeedKey !== null && nextSeedKey !== seedKey) {
-    setSeedKey(nextSeedKey);
-    setError(null);
-  }
-  if (!open && seedKey !== null) {
-    setSeedKey(null);
-  }
+  const active = useRef(true);
+  useEffect(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+    };
+  }, []);
 
   const previewMutate = preview.mutate;
   const previewReset = preview.reset;
@@ -118,15 +124,29 @@ export function ScriptConfirmationDialog({
           fingerprint: item.fingerprint!,
         })),
       });
+      if (!active.current) return;
       setContinuing(true);
       try {
         onOpenChange(false);
         await onConfirmed();
       } finally {
-        setContinuing(false);
+        if (active.current) setContinuing(false);
       }
     } catch (cause) {
+      if (!active.current) return;
       setError(localizeContractError(cause, t));
+      if (
+        cause instanceof RemoteContractError &&
+        cause.code === "workflow_script_origin_blocked"
+      ) {
+        previewReset();
+        previewMutate({
+          runId,
+          ...(intent ? { intent } : {}),
+          ...(snapshotId ? { snapshotId } : {}),
+          ...(previewId ? { previewId } : {}),
+        });
+      }
     }
   }
 
@@ -173,7 +193,14 @@ export function ScriptConfirmationDialog({
           )}
 
           {scripts.map((item) => (
-            <ScriptConfirmationCard key={item.nodeId} item={item} />
+            <ScriptConfirmationCard
+              key={JSON.stringify([
+                item.nodeId,
+                item.fingerprint,
+                item.applicableScope,
+              ])}
+              item={item}
+            />
           ))}
 
           {error && (
