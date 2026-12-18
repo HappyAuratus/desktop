@@ -360,4 +360,43 @@ mod tests {
                 .collect::<BTreeSet<_>>(),
         );
     }
+    /// A retained handled failure makes the success route definitely inactive, while
+    /// clearing that writer leaves both its future routes possible.
+    #[test]
+    fn dependency_scope_skips_only_a_determined_inactive_route() {
+        use super::{WorkflowRunPayload, dependency_node_ids_for_retained_rows};
+        use ora_contracts::WorkflowRunLocale;
+        use std::collections::BTreeSet;
+
+        let graph = WorkflowGraph::parse(
+            r#"{"schemaVersion":3,"graph":{
+            "nodes":[{"id":"start","data":{"kind":"start"}},
+                {"id":"worker","data":{"kind":"agent","failureStrategy":"failBranch"}},
+                {"id":"success","data":{"kind":"agent"}},
+                {"id":"fallback","data":{"kind":"agent"}}],
+            "edges":[{"source":"start","target":"worker"},
+                {"source":"worker","target":"success"},
+                {"source":"worker","sourceHandle":"fail","target":"fallback"}]
+        }}"#,
+        )
+        .unwrap();
+        let payload = WorkflowRunPayload::new(WorkflowRunLocale::EnUs, Default::default());
+        let scope = WorkflowScopeId::new("scope");
+        let start = row("start", WorkflowNodeStatus::Succeeded);
+        let kept = [
+            start.clone(),
+            row("worker", WorkflowNodeStatus::FailedHandled),
+        ];
+        assert_eq!(
+            dependency_node_ids_for_retained_rows(&graph, &kept, &payload, &scope),
+            BTreeSet::from(["fallback".to_string()])
+        );
+        assert_eq!(
+            dependency_node_ids_for_retained_rows(&graph, &[start], &payload, &scope),
+            ["worker", "success", "fallback"]
+                .map(str::to_string)
+                .into_iter()
+                .collect::<BTreeSet<_>>()
+        );
+    }
 }
