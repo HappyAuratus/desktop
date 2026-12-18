@@ -186,6 +186,7 @@ export function ResumeRunDialog({
       <ScriptConfirmationDialog
         open
         runId={runId}
+        intent="resume"
         snapshotId={
           usePublished && previewData?.publishedSnapshotId != null
             ? previewData.publishedSnapshotId
