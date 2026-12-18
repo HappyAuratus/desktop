@@ -95,6 +95,62 @@ pub fn resume_clear_node_ids(graph: &WorkflowGraph, node_runs: &[WorkflowNodeRun
     clear_resume_triggers(graph, node_runs.iter())
 }
 
+/// Identifies dependencies that can be needed after the same recovery transition the engine
+/// applies. Retained completed containers hide their members; a potentially re-entered
+/// container may execute any of its members in a future round.
+pub fn resume_dependency_node_ids(
+    graph: &WorkflowGraph,
+    rows: &[WorkflowNodeRun],
+    payload: &WorkflowRunPayload,
+    root_scope: &WorkflowScopeId,
+) -> BTreeSet<String> {
+    use super::branch_projection::{BranchProjection, ProjectedNodeState};
+
+    let cleared: BTreeSet<_> = resume_with_parked_foreach(graph, rows, payload, root_scope)
+        .into_iter()
+        .collect();
+    let mut projected_payload = payload.clone();
+    projected_payload.withdraw_writers(&cleared);
+    projected_payload.withdraw_parked();
+    let retained = rows
+        .iter()
+        .filter(|row| &row.scope_id == root_scope && row.iteration.is_none())
+        .filter(|row| !cleared.contains(&row.node_id))
+        .map(|row| (row.node_id.as_str(), row.status));
+    let projection = BranchProjection::from_outer_statuses(
+        graph,
+        retained,
+        &projected_payload.condition_decisions,
+    );
+    let mut possible = BTreeSet::new();
+    for node in graph
+        .nodes()
+        .filter(|node| graph.region_owner(&node.id).is_none())
+    {
+        if matches!(
+            projection.state(&node.id),
+            ProjectedNodeState::Succeeded
+                | ProjectedNodeState::FailedHandled
+                | ProjectedNodeState::Inactive
+                | ProjectedNodeState::Cancelled
+        ) {
+            continue;
+        }
+        possible.insert(node.id.clone());
+        if let Some((_, body)) = graph.loop_body(&node.id) {
+            possible.extend(
+                body.execution_scopes()
+                    .into_iter()
+                    .flat_map(WorkflowGraph::nodes)
+                    .map(|node| node.id.clone()),
+            );
+        } else {
+            possible.extend(resume_unit_member_ids(graph, &node.id));
+        }
+    }
+    possible
+}
+
 /// Preserve settled items only for foreach owners carrying a pending debug replay.
 /// All other containers retain the ordinary whole-container recovery boundary.
 pub fn resume_with_parked_foreach(
@@ -279,6 +335,46 @@ mod tests {
         assert_eq!(
             resume_clear_node_ids(&graph, &rows),
             ["a", "entry", "loop", "out", "writer"].map(str::to_string)
+        );
+    }
+    /// A sibling failure does not re-enter a completed Loop, while a failed Loop may dispatch
+    /// every member of a new round, including members that succeeded on the previous attempt.
+    #[test]
+    fn dependency_scope_follows_composite_recovery() {
+        use super::WorkflowRunPayload;
+        use super::resume_dependency_node_ids;
+        use ora_contracts::WorkflowRunLocale;
+        use std::collections::BTreeSet;
+
+        let graph = loop_graph();
+        let payload = WorkflowRunPayload::new(WorkflowRunLocale::EnUs, Default::default());
+        let scope = WorkflowScopeId::new("scope");
+        let start = row("start", WorkflowNodeStatus::Succeeded);
+        let sibling = row("a", WorkflowNodeStatus::Failed);
+        let writer = row("writer", WorkflowNodeStatus::Succeeded);
+        let completed = [
+            start.clone(),
+            sibling.clone(),
+            writer.clone(),
+            row("loop", WorkflowNodeStatus::Succeeded),
+            row("out", WorkflowNodeStatus::Succeeded),
+        ];
+        assert_eq!(
+            resume_dependency_node_ids(&graph, &completed, &payload, &scope),
+            BTreeSet::from(["a".to_string()]),
+        );
+        let failed = [
+            start,
+            sibling,
+            writer,
+            row("loop", WorkflowNodeStatus::Failed),
+        ];
+        assert_eq!(
+            resume_dependency_node_ids(&graph, &failed, &payload, &scope),
+            ["a", "entry", "loop", "out", "writer"]
+                .map(str::to_string)
+                .into_iter()
+                .collect::<BTreeSet<_>>(),
         );
     }
 }

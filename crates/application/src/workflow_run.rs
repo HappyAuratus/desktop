@@ -35,7 +35,7 @@ pub use engine::{
     WorkflowRunWorkspaceInitializer, WorkflowSkillReceipt, WorkflowValidationError,
     WorkflowVariablePool, WorkflowVariablePoolError, extract_json_object, infer_script_output_type,
     inspect_script_output_schema, parse_script_config_for_dry_run, plan_snapshot_resume_switch,
-    render_variable_template, resume_clear_node_ids, resume_unit_member_ids, resume_unit_owner_id,
+    render_variable_template, resume_clear_node_ids, resume_dependency_node_ids, resume_unit_member_ids, resume_unit_owner_id,
     resume_with_parked_foreach, retry_chain_from_payload, running_row_blocks_resume,
     script_origin_blocked_message, validate_against_schema, validate_script_environment,
     validate_script_output_name,

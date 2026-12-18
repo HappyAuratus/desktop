@@ -74,7 +74,7 @@ pub use ports::{
     script_origin_blocked_message,
 };
 pub use region::{
-    resume_clear_node_ids, resume_unit_member_ids, resume_unit_owner_id,
+    resume_clear_node_ids, resume_dependency_node_ids, resume_unit_member_ids, resume_unit_owner_id,
     resume_with_parked_foreach, running_row_blocks_resume,
 };
 pub use retry::{
