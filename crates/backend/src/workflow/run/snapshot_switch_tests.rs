@@ -471,6 +471,69 @@ fn snapshot_resume_rejects_changed_run_snapshot_revision_and_payload() {
     });
 }
 
+/// A dependency precheck may exclude a completed predecessor. If recovery inputs change so
+/// that predecessor would be cleared, neither resume path can schedule using the old scope.
+#[test]
+fn snapshot_resume_rejects_expanded_dependency_scope_for_both_pins() {
+    use ora_application::WorkflowRunEngineRepository;
+    use std::collections::BTreeSet;
+
+    with_trace_logging(|| {
+        for switch in [false, true] {
+            let fixture = fail_c();
+            if switch {
+                publish_version(&fixture.pool, "snapshot-2", "v2", V2_GRAPH, 50);
+            }
+            let context = load_context(&fixture.pool, &fixture.run_id).unwrap();
+            let target = if switch {
+                context.published.as_ref().unwrap()
+            } else {
+                &context.current
+            };
+            let repository = SqliteWorkflowRunEngineRepository::new(fixture.pool.clone());
+            let basis = check_switch(&fixture.pool, &context, target).unwrap();
+            assert_eq!(
+                basis.possible_dispatch_nodes(),
+                &BTreeSet::from(["c".to_string(), "output".to_string()])
+            );
+            let before_rows = live_nodes(&fixture.pool, &fixture.run_id);
+            repository
+                .transition_node_run_status(
+                    &live(&before_rows, "a").id,
+                    WorkflowNodeStatus::Succeeded,
+                    WorkflowNodeStatus::Failed,
+                    60,
+                )
+                .unwrap();
+
+            let latest = check_switch(&fixture.pool, &context, target).unwrap();
+            assert_eq!(
+                latest.possible_dispatch_nodes(),
+                &BTreeSet::from([
+                    "a".to_string(),
+                    "b".to_string(),
+                    "c".to_string(),
+                    "output".to_string()
+                ])
+            );
+            let before = find_run(&fixture.pool, &fixture.run_id);
+            let rows = live_nodes(&fixture.pool, &fixture.run_id);
+            let error = repository
+                .snapshot_resume(
+                    &context.run,
+                    &context.current,
+                    target,
+                    Some((&basis, &Default::default())),
+                    90,
+                )
+                .unwrap()
+                .unwrap_err();
+            assert_eq!(error.reason, "snapshot_resume_changed");
+            assert_eq!(find_run(&fixture.pool, &fixture.run_id), before);
+            assert_eq!(live_nodes(&fixture.pool, &fixture.run_id), rows);
+        }
+    });
+}
 /// (5) The executor checkpoint path writes the run snapshot id onto the node payload.
 #[test]
 fn record_pre_node_checkpoint_writes_payload_snapshot_id() {

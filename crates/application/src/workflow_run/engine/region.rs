@@ -95,10 +95,9 @@ pub fn resume_clear_node_ids(graph: &WorkflowGraph, node_runs: &[WorkflowNodeRun
     clear_resume_triggers(graph, node_runs.iter())
 }
 
-/// Identifies dependencies that can be needed after the same recovery transition the engine
-/// applies. Retained completed containers hide their members; a potentially re-entered
-/// container may execute any of its members in a future round.
-pub fn resume_dependency_node_ids(
+/// Projects possible dispatches from the actual rows and payload retained by the recovery
+/// transition. The database's preview and commit use this same function after applying it.
+pub fn dependency_node_ids_for_retained_rows(
     graph: &WorkflowGraph,
     rows: &[WorkflowNodeRun],
     payload: &WorkflowRunPayload,
@@ -106,22 +105,12 @@ pub fn resume_dependency_node_ids(
 ) -> BTreeSet<String> {
     use super::branch_projection::{BranchProjection, ProjectedNodeState};
 
-    let cleared: BTreeSet<_> = resume_with_parked_foreach(graph, rows, payload, root_scope)
-        .into_iter()
-        .collect();
-    let mut projected_payload = payload.clone();
-    projected_payload.withdraw_writers(&cleared);
-    projected_payload.withdraw_parked();
     let retained = rows
         .iter()
         .filter(|row| &row.scope_id == root_scope && row.iteration.is_none())
-        .filter(|row| !cleared.contains(&row.node_id))
         .map(|row| (row.node_id.as_str(), row.status));
-    let projection = BranchProjection::from_outer_statuses(
-        graph,
-        retained,
-        &projected_payload.condition_decisions,
-    );
+    let projection =
+        BranchProjection::from_outer_statuses(graph, retained, &payload.condition_decisions);
     let mut possible = BTreeSet::new();
     for node in graph
         .nodes()
@@ -342,7 +331,7 @@ mod tests {
     #[test]
     fn dependency_scope_follows_composite_recovery() {
         use super::WorkflowRunPayload;
-        use super::resume_dependency_node_ids;
+        use super::dependency_node_ids_for_retained_rows;
         use ora_contracts::WorkflowRunLocale;
         use std::collections::BTreeSet;
 
@@ -350,27 +339,21 @@ mod tests {
         let payload = WorkflowRunPayload::new(WorkflowRunLocale::EnUs, Default::default());
         let scope = WorkflowScopeId::new("scope");
         let start = row("start", WorkflowNodeStatus::Succeeded);
-        let sibling = row("a", WorkflowNodeStatus::Failed);
         let writer = row("writer", WorkflowNodeStatus::Succeeded);
         let completed = [
             start.clone(),
-            sibling.clone(),
             writer.clone(),
             row("loop", WorkflowNodeStatus::Succeeded),
             row("out", WorkflowNodeStatus::Succeeded),
         ];
         assert_eq!(
-            resume_dependency_node_ids(&graph, &completed, &payload, &scope),
+            dependency_node_ids_for_retained_rows(&graph, &completed, &payload, &scope),
             BTreeSet::from(["a".to_string()]),
         );
-        let failed = [
-            start,
-            sibling,
-            writer,
-            row("loop", WorkflowNodeStatus::Failed),
-        ];
+        // Recovery cleared the failed Loop, its body rows and the sibling.
+        let failed = [start];
         assert_eq!(
-            resume_dependency_node_ids(&graph, &failed, &payload, &scope),
+            dependency_node_ids_for_retained_rows(&graph, &failed, &payload, &scope),
             ["a", "entry", "loop", "out", "writer"]
                 .map(str::to_string)
                 .into_iter()

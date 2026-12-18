@@ -400,7 +400,7 @@ pub(super) fn resume_from_failure(
     if !plan.resumable() {
         return Err(not_resumable());
     }
-    let switch = super::snapshot_switch::prepare_resume(
+    let prepared = super::snapshot_switch::prepare_resume(
         pool,
         &run_id,
         request.snapshot_id.as_deref(),
@@ -419,13 +419,9 @@ pub(super) fn resume_from_failure(
         let workspace_root = agent_runtime.workspace_cwd(&workspace_id)?;
         apply_rollback(&workspace_root, &plan, mode, &run_id, now)?
     };
-    let resumed = if let Some(switch) = switch {
-        switch.apply(pool, now)?;
-        transitions.publish_run_invalidated(&run_id);
-        engine.schedule_resumed_run(&run_id)
-    } else {
-        engine.resume_from_failure(request)
-    };
+    prepared.apply(pool, now)?;
+    transitions.publish_run_invalidated(&run_id);
+    let resumed = engine.schedule_resumed_run(&run_id);
     let ResumeWorkflowRunResponse { run, .. } = resumed.map_err(BackendError::from_run_use_case)?;
     Ok(ResumeWorkflowRunResponse {
         run,

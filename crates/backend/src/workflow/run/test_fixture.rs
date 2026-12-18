@@ -620,6 +620,9 @@ pub(super) fn switch_if_requested(
     use super::prerequisites::SkillRoleWorkspaceInitializer;
     use ora_application::ApplicationError;
     let initializer = SkillRoleWorkspaceInitializer::new(skills_root.to_path_buf(), pool.clone());
+    if snapshot_id.is_none() {
+        return Ok(false);
+    }
     let switch =
         super::snapshot_switch::prepare_resume(pool, run_id, snapshot_id, |nodes, frozen| {
             initializer
@@ -627,10 +630,6 @@ pub(super) fn switch_if_requested(
                 .map_err(ApplicationError::from_start_prerequisites_error)
                 .map_err(Into::into)
         })?;
-    if let Some(switch) = switch {
-        switch.apply(pool, now)?;
-        Ok(true)
-    } else {
-        Ok(false)
-    }
+    switch.apply(pool, now)?;
+    Ok(true)
 }
