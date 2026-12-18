@@ -169,6 +169,8 @@ impl ScriptDebugFixture {
         let preview = self
             .runs
             .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
+                rollback: None,
+
                 run_id: self.run_id.clone(),
                 intent: None,
                 snapshot_id: None,
@@ -183,6 +185,9 @@ impl ScriptDebugFixture {
         let response = self
             .runs
             .confirm_scripts(ConfirmWorkflowRunScriptsRequest {
+                rollback: None,
+                resume_plan_fingerprint: None,
+
                 run_id: self.run_id.clone(),
                 intent: None,
                 snapshot_id: None,
@@ -555,6 +560,8 @@ fn script_node_debug_edit_dispatches_and_retries_the_confirmed_revision() {
         assert_eq!(ctx.base_revision, 0);
 
         let original = fixture.runs.preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
+            rollback: None,
+
             run_id: fixture.run_id.clone(), intent: None, snapshot_id: None, preview_id: None,
         }).unwrap();
         let original_fingerprint = original.scripts[0].fingerprint.as_deref().unwrap();
@@ -600,6 +607,8 @@ function main() {
         let confirm_preview = fixture
             .runs
             .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
+                rollback: None,
+
                 run_id: fixture.run_id.clone(),
                 intent: None,
                 snapshot_id: None,
@@ -618,6 +627,9 @@ function main() {
         let confirmed = fixture
             .runs
             .confirm_scripts(ConfirmWorkflowRunScriptsRequest {
+                rollback: None,
+                resume_plan_fingerprint: None,
+
                 run_id: fixture.run_id.clone(),
                 intent: None,
                 snapshot_id: None,

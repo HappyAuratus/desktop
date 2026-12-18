@@ -812,6 +812,7 @@ fn real_executor_run_cancel_stops_script_tree_does_not_report_failure_and_fences
                 run_id: run2_id.clone(),
                 rollback: None,
                 snapshot_id: None,
+                script_confirmation_fingerprint: None,
             })
             .expect_err("resume_from_failure must be rejected while cancel fence is closed");
         assert!(
@@ -2084,6 +2085,7 @@ fn real_executor_cancel_fence_blocks_restart_resume_and_debug_during_stopping_an
                 run_id: run_id.clone(),
                 rollback: None,
                 snapshot_id: None,
+                script_confirmation_fingerprint: None,
             })
             .expect_err("resume must be refused while Stopping");
         assert_eq!(
@@ -2160,6 +2162,7 @@ fn real_executor_cancel_fence_blocks_restart_resume_and_debug_during_stopping_an
                     run_id: run_id.clone(),
                     rollback: None,
                     snapshot_id: None,
+                    script_confirmation_fingerprint: None,
                 })
                 .expect_err("resume must be refused under StopFailed"),
             ),
