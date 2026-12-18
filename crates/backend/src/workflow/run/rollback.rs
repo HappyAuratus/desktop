@@ -381,9 +381,8 @@ pub(super) fn apply_rollback(
 
 /// Plans and applies rollback, then optionally switches snapshot, then resumes through the engine.
 ///
-/// A resume re-executes the graph the run ends up pinned to, so it validates the same dependencies
-/// a start does: a Skill or MCP plugin uninstalled after the run failed cannot be routed around by
-/// resuming instead of restarting. The precheck runs before any worktree mutation.
+/// A resume checks dependencies for the target snapshot's remaining dispatch obligations.
+/// The precheck runs before any worktree mutation.
 pub(super) fn resume_from_failure(
     dependencies: super::precheck::DependencySources<'_>,
     agent_runtime: &AgentRuntimeManager,
@@ -405,14 +404,7 @@ pub(super) fn resume_from_failure(
         pool,
         &run_id,
         request.snapshot_id.as_deref(),
-        |graph, frozen| {
-            let receipt = match frozen {
-                Some(receipt) => dependencies.validate_frozen_graph(graph, receipt)?,
-                None => dependencies.resolve_graph(graph)?,
-            };
-            dependencies.validate_script_interpreters(graph)?;
-            Ok(receipt)
-        },
+        |nodes, frozen| dependencies.resolve_resume_nodes(nodes, frozen),
     )?;
     super::script::ensure_run_scripts_confirmed(
         pool,

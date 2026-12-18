@@ -60,8 +60,8 @@ is upgraded mid-run, subsequent nodes read the new version's `SKILL.md`; if unin
 dispatched node fails with `workflow_skill_not_found` instead of falling back to another
 same-named Skill or stale path.
 
-Before start, restart, or resume dispatches a node, Desktop checks the entire graph it will run
-against the current role and Skill catalogs (confirming each `skill_id` resolves to an Available
+Before start or restart dispatches a node, Desktop checks the entire graph it will run. On resume, Desktop checks only the nodes in the target graph that may dispatch after recovery, including nodes in a composite that may execute again.
+Both checks use the current role and Skill catalogs (confirming each `skill_id` resolves to an Available
 Skill whose formal storage `SKILL.md` is present and readable), installed MCP packages, and host
 interpreters for any script nodes. Creation checks roles and Skills; an enabled MCP binding first
 needs a valid MCP package at dispatch. A missing Skill, unavailable MCP, or missing script

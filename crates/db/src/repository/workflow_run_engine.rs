@@ -86,6 +86,35 @@ impl SqliteWorkflowRunEngineRepository {
         snapshot_switch::switch_run_snapshot(&self.pool, run_id, snapshot_id, payload_json, now)
     }
 
+    /// Freezes newly needed Skill bindings without changing snapshot or its debug baseline.
+    /// The expected payload and run status fence a stale precheck from overwriting state.
+    pub fn refresh_prechecked_payload(
+        &self,
+        run_id: &WorkflowRunId,
+        expected_status: WorkflowRunStatus,
+        expected_payload: Option<&str>,
+        payload: &str,
+    ) -> Result<bool, RepositoryError> {
+        self.pool
+            .with_connection_mut(|connection| {
+                let transaction = Transaction::new(connection, TransactionBehavior::Immediate)?;
+                crate::workflow_debug::fence::ensure_inactive(&transaction, run_id.as_ref())?;
+                let updated = transaction.execute(
+                    "UPDATE workflow_runs SET payload = ?4
+                 WHERE id = ?1 AND is_deleted = 0 AND run_status = ?2 AND payload IS ?3",
+                    params![
+                        run_id.as_ref(),
+                        expected_status.database_value(),
+                        expected_payload,
+                        payload
+                    ],
+                )?;
+                transaction.commit()?;
+                Ok(updated > 0)
+            })
+            .map_err(engine_repository_error_from_database)
+    }
+
     /// Includes retired rows when proving a node-only request has just one possible attempt.
     pub fn unique_completion_attempt(
         &self,
