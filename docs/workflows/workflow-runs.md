@@ -73,12 +73,15 @@ start of a running run returns that run; restart of a running run returns
 runtime resolves the frozen Agent identity when it opens the node's session and fails with
 `agent_not_installed` if it is missing.
 
-A resume onto a new snapshot checks the target graph before restoring a checkpoint or changing
-the worktree. It freezes `{ node_id, skill_id, invocation_name }` for the target snapshot's Skills
-when it switches snapshots. Keeping the current snapshot preserves its existing frozen Skill
-receipts. After dispatch, session setup handles an MCP removed or misconfigured before a node
-session opens, as well as missing Agent capabilities; it does not deliver a partial selection.
-
+Both keeping and switching snapshots precheck the actual recovery scope before restoring a
+checkpoint or changing the worktree. The recovery transaction recomputes and verifies the
+prechecked scope before scheduling. If the plan changed, the stale precheck cannot authorize a
+larger dispatch set. Keeping a snapshot preserves its existing frozen Skill identities; switching
+freezes exact catalog IDs for nodes that may dispatch, retains matching bindings of historical
+nodes, and can defer newly declared Skills used only by retained history. A later restart, resume
+or debug confirmation resolves and freezes those identities before dispatch. After dispatch,
+session setup handles an MCP removed or misconfigured before a node session opens, as well as
+missing Agent capabilities; it does not deliver a partial selection.
 Any Agent can run Skill-bound workflow nodes without declaring Skill delivery capabilities; only
 two distinct Skills resolving to the same invocation name within one run are still rejected at
 start. For MCP dependencies, an in-flight run's frozen receipt is checked at the next scheduling
