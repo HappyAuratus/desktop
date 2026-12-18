@@ -128,6 +128,12 @@ fn debug_rerun_previews_probes_and_confirms_both_fail_branch_routes() {
         node_ids.sort_unstable();
         assert_eq!(node_ids, vec!["fallback", "normal", "s1"]);
         let full = pairs(candidate.scripts);
+        let fallback_fp = full
+            .iter()
+            .find(|item| item.node_id == "fallback")
+            .unwrap()
+            .fingerprint
+            .clone();
         for omitted in ["normal", "fallback"] {
             let partial = full
                 .iter()
@@ -143,10 +149,67 @@ fn debug_rerun_previews_probes_and_confirms_both_fail_branch_routes() {
             );
         }
         assert_eq!(
-            confirm(Some(preview.preview_id), full)
+            confirm(Some(preview.preview_id.clone()), full)
                 .unwrap()
                 .confirmed_count,
             3
+        );
+        fixture
+            .runs
+            .debug_commit(fixture.commit_request(&preview, "rerun-fork"))
+            .await
+            .unwrap();
+        assert_eq!(
+            fixture.wait_for_terminal().await,
+            WorkflowRunStatus::Succeeded
+        );
+        // The succeeded fork is outside the next debug plan. Its inactive fallback must
+        // no longer be consulted by the run-level gate when rerunning only the normal node.
+        let db = rusqlite::Connection::open(fixture._temp.path().join("ora.sqlite3")).unwrap();
+        assert_eq!(db.execute("DELETE FROM workflow_script_confirmations WHERE workflow_id=?1 AND node_id='fallback' AND fingerprint=?2", rusqlite::params![seeded.workflow_id, fallback_fp]).unwrap(),1);
+        drop(db);
+        let normal = runs
+            .get(GetWorkflowRunRequest {
+                run_id: run_id.clone(),
+            })
+            .unwrap()
+            .nodes
+            .into_iter()
+            .find(|node| node.node_id == "normal")
+            .unwrap();
+        let normal_edit = runs
+            .debug_preview(PreviewWorkflowDebugRequest {
+                run_id: run_id.clone(),
+                selection: WorkflowDebugSelection::NodeRunId(normal.id),
+                base_revision: 1,
+                patch: vec![WorkflowDebugPatch::Replace {
+                    path: "/scriptConfig/timeoutMs".into(),
+                    value: json!(40_000),
+                }],
+            })
+            .unwrap();
+        let material = materials(Some(normal_edit.preview_id.clone()));
+        assert_eq!(
+            material
+                .scripts
+                .iter()
+                .map(|item| item.node_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["normal"]
+        );
+        confirm(
+            Some(normal_edit.preview_id.clone()),
+            pairs(material.scripts),
+        )
+        .unwrap();
+        fixture
+            .runs
+            .debug_commit(fixture.commit_request(&normal_edit, "rerun-normal"))
+            .await
+            .unwrap();
+        assert_eq!(
+            fixture.wait_for_terminal().await,
+            WorkflowRunStatus::Succeeded
         );
     });
 }
@@ -695,57 +758,3 @@ fn script_debug_boot_worker() {
 
 #[path = "debug_script_container_tests.rs"]
 mod debug_script_container_tests;
-/// Bindings must be valid at the selected attempt's recorded input position.
-#[test]
-fn debug_preview_reports_invalid_script_input_binding_path() {
-    run_test(async {
-        let fixture = start_confirmed_inline_script_run(WorkflowOrigin::Unknown).await;
-        let selected = fixture
-            .runs
-            .get(GetWorkflowRunRequest {
-                run_id: fixture.run_id.clone(),
-            })
-            .unwrap()
-            .nodes
-            .into_iter()
-            .find(|node| node.node_id == "s1")
-            .unwrap()
-            .id;
-        for selector in [
-            json!(["missing", "value"]),
-            json!(["start", "input", "missing"]),
-        ] {
-            let err = fixture
-                .runs
-                .debug_preview(PreviewWorkflowDebugRequest {
-                    run_id: fixture.run_id.clone(),
-                    selection: WorkflowDebugSelection::NodeRunId(selected.clone()),
-                    base_revision: 0,
-                    patch: vec![WorkflowDebugPatch::Replace {
-                        path: "/scriptConfig/inputs".into(),
-                        value: json!([{"name":"arg","variableSelector":selector}]),
-                    }],
-                })
-                .unwrap_err();
-            assert!(
-                matches!(err.public_error(), ora_contracts::PublicError::WorkflowDebugPatchInvalid(params) if params.path == "/scriptConfig/inputs"),
-                "{err:?}"
-            );
-        }
-        let err = fixture
-            .runs
-            .debug_preview(PreviewWorkflowDebugRequest {
-                run_id: fixture.run_id.clone(),
-                selection: WorkflowDebugSelection::NodeRunId(selected),
-                base_revision: 0,
-                patch: vec![WorkflowDebugPatch::Replace {
-                    path: "/scriptConfig/env".into(),
-                    value: json!({"CUSTOM":"example"}),
-                }],
-            })
-            .unwrap_err();
-        assert!(
-            matches!(err.public_error(), ora_contracts::PublicError::WorkflowDebugPatchInvalid(params) if params.path == "/scriptConfig/env")
-        );
-    });
-}

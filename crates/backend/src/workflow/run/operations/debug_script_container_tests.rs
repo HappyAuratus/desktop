@@ -14,8 +14,9 @@ fn debug_candidate_deduplicates_container_breakpoints_and_rejects_stale_entry_by
             {"id":"start","data":{"kind":"start","inputVariables":[{"name":"items","valueType":"array[number]"}]}},
             {"id":"iter","data":{"kind":"iteration","iterationConfig":{"iteratorSelector":["start","items"],"collectSelector":["member","val"]}}},
             {"id":"member","parentId":"iter","data":{"kind":"script","scriptConfig":{"runtime":"javascript","source":{"kind":"workspaceFile","path":"task.js"},"outputs":[{"name":"val","valueType":"number"}]}}},
-            {"id":"out","data":{"kind":"output"}}
-        ],"edges":[{"source":"start","target":"iter"},{"source":"iter","target":"member"},{"source":"iter","target":"out"}]});
+            {"id":"out","data":{"kind":"output"}},
+            {"id":"independent","data":{"kind":"condition","cases":[{"id":"yes","logic":"and","conditions":[{"variableSelector":["start","input"],"operator":"is","value":"go"}]}]}}
+        ],"edges":[{"source":"start","target":"iter"},{"source":"iter","target":"member"},{"source":"iter","target":"out"},{"source":"start","target":"independent"},{"source":"independent","sourceHandle":"yes","target":"out"}]});
         let graph = json!({"schemaVersion":3,"graph":graph});
         let seeded = seeded_workflow(&temp, runs.pool_for_test(), &graph.to_string());
         set_workflow_origin(&temp, &seeded.workflow_id, WorkflowOrigin::Unknown);
@@ -29,7 +30,7 @@ fn debug_candidate_deduplicates_container_breakpoints_and_rejects_stale_entry_by
                 workflow_id: seeded.workflow_id.clone(),
                 locale: WorkflowRunLocale::EnUs,
                 snapshot_id: None,
-                kickoff_input: None,
+                kickoff_input: Some("go".into()),
                 name: None,
                 inject_last_failure: None,
             })
@@ -38,7 +39,7 @@ fn debug_candidate_deduplicates_container_breakpoints_and_rejects_stale_entry_by
             .id;
         runs.update_input(ora_contracts::UpdateWorkflowRunInputRequest {
             run_id: run_id.clone(),
-            input: None,
+            input: Some("go".into()),
             variables: [("items".into(), json!([1, 2, 3]))].into(),
         })
         .unwrap();
@@ -134,6 +135,56 @@ fn debug_candidate_deduplicates_container_breakpoints_and_rejects_stale_entry_by
             fixture.wait_for_terminal().await,
             WorkflowRunStatus::Succeeded
         );
+        std::fs::write(file.with_file_name("alternate.js"), code).unwrap();
+        let different = runs
+            .debug_preview(PreviewWorkflowDebugRequest {
+                run_id: run_id.clone(),
+                selection: WorkflowDebugSelection::NodeRunId(member(1)),
+                base_revision: 1,
+                patch: vec![WorkflowDebugPatch::Replace {
+                    path: "/scriptConfig/source".into(),
+                    value: json!({"kind":"workspaceFile","path":"alternate.js"}),
+                }],
+            })
+            .unwrap();
+        let combinations = materials(Some(different.preview_id.clone())).scripts;
+        assert_eq!(combinations.len(), 2);
+        assert_ne!(combinations[0].fingerprint, combinations[1].fingerprint);
+        assert_eq!(
+            combinations
+                .iter()
+                .map(|item| item.timeout_ms)
+                .collect::<Vec<_>>(),
+            vec![60_000, 35_000]
+        );
+        assert_eq!(
+            confirm(
+                Some(different.preview_id.clone()),
+                combinations[0].fingerprint.clone().unwrap()
+            )
+            .unwrap_err()
+            .public_error()
+            .code(),
+            "workflow_script_origin_blocked"
+        );
+        assert_eq!(
+            runs.confirm_scripts(ConfirmWorkflowRunScriptsRequest {
+                run_id: run_id.clone(),
+                intent: None,
+                snapshot_id: None,
+                preview_id: Some(different.preview_id),
+                confirmations: combinations
+                    .into_iter()
+                    .map(|item| WorkflowScriptNodeConfirmation {
+                        node_id: item.node_id,
+                        fingerprint: item.fingerprint.unwrap()
+                    })
+                    .collect(),
+            })
+            .unwrap()
+            .confirmed_count,
+            2
+        );
         let earlier = preview(1, 1);
         let store = ora_db::workflow_debug::WorkflowDebugStore::new(runs.pool_for_test().clone());
         assert_eq!(
@@ -180,6 +231,214 @@ fn debug_candidate_deduplicates_container_breakpoints_and_rejects_stale_entry_by
         let conn = rusqlite::Connection::open(fixture._temp.path().join("ora.sqlite3")).unwrap();
         let count: i64 = conn.query_row("SELECT COUNT(*) FROM workflow_script_confirmations WHERE workflow_id=?1 AND node_id='member' AND fingerprint=?2", rusqlite::params![seeded.workflow_id,new_fp], |row| row.get(0)).unwrap();
         assert_eq!(count, 1);
+        drop(conn);
+        // A failed member edit that has already begun dispatch is rebuilt by ordinary failure
+        // recovery. The old container's timeout and source edits must stay historical.
+        let old_owner = runs
+            .get(GetWorkflowRunRequest {
+                run_id: run_id.clone(),
+            })
+            .unwrap()
+            .nodes
+            .into_iter()
+            .find(|node| node.node_id == "iter")
+            .unwrap()
+            .id;
+        let failure_edit = runs.debug_preview(PreviewWorkflowDebugRequest {
+            run_id: run_id.clone(), selection: WorkflowDebugSelection::NodeRunId(member(2)), base_revision: 1,
+            patch: vec![WorkflowDebugPatch::Replace {
+                path: "/scriptConfig/source".into(), value: json!({"kind":"inline","code":"function main() { throw new Error('member failed'); }"}),
+            }],
+        }).unwrap();
+        let failure_material = materials(Some(failure_edit.preview_id.clone()));
+        confirm(
+            Some(failure_edit.preview_id.clone()),
+            failure_material.scripts[0].fingerprint.clone().unwrap(),
+        )
+        .unwrap();
+        fixture
+            .runs
+            .debug_commit(fixture.commit_request(&failure_edit, "fail-member"))
+            .await
+            .unwrap();
+        assert_eq!(fixture.wait_for_terminal().await, WorkflowRunStatus::Failed);
+        let repair = runs
+            .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
+                run_id: run_id.clone(),
+                intent: Some(ora_contracts::WorkflowRunScriptConfirmationIntent::Resume),
+                snapshot_id: None,
+                preview_id: None,
+            })
+            .unwrap();
+        assert_eq!(repair.scripts.len(), 1);
+        let item = &repair.scripts[0];
+        assert_eq!(item.file_content.as_deref(), Some(changed_code.as_str()));
+        assert_eq!(item.timeout_ms, 60_000);
+        let resume = || {
+            runs.resume_from_failure(ora_contracts::ResumeWorkflowRunRequest {
+                run_id: run_id.clone(),
+                rollback: None,
+                snapshot_id: None,
+            })
+        };
+        assert_eq!(
+            resume().unwrap_err().public_error().code(),
+            "workflow_script_origin_blocked"
+        );
+        runs.confirm_scripts(ConfirmWorkflowRunScriptsRequest {
+            run_id: run_id.clone(),
+            intent: Some(ora_contracts::WorkflowRunScriptConfirmationIntent::Resume),
+            snapshot_id: None,
+            preview_id: None,
+            confirmations: vec![WorkflowScriptNodeConfirmation {
+                node_id: item.node_id.clone(),
+                fingerprint: item.fingerprint.clone().unwrap(),
+            }],
+        })
+        .unwrap();
+        runs.set_interpreter_probe_for_test(|runtime| match runtime {
+            ScriptRuntime::JavaScript => Err(AdapterError::InterpreterNotFound {
+                runtime: "javascript",
+            }),
+            other => always_available_interpreter(other),
+        });
+        assert_eq!(
+            resume().unwrap_err().public_error().code(),
+            "workflow_script_interpreter_not_found"
+        );
+        runs.set_interpreter_probe_for_test(always_available_interpreter);
+        resume().unwrap();
+        assert_eq!(
+            fixture.wait_for_terminal().await,
+            WorkflowRunStatus::Succeeded
+        );
+        let new_owner = runs
+            .get(GetWorkflowRunRequest {
+                run_id: run_id.clone(),
+            })
+            .unwrap()
+            .nodes
+            .into_iter()
+            .find(|node| node.node_id == "iter")
+            .unwrap()
+            .id;
+        assert_ne!(old_owner, new_owner);
+
+        // Simulate the precise independent-failure race between claim and settlement. The
+        // production strategy parks the new edit without reopening the terminal run, and the
+        // next ordinary recovery must continue this same physical container at item one.
+        let db = rusqlite::Connection::open(fixture._temp.path().join("ora.sqlite3")).unwrap();
+        db.execute(
+            "UPDATE workflow_runs SET run_status=1,finished_at=NULL WHERE id=?1",
+            [&run_id],
+        )
+        .unwrap();
+        let parked_code = "function main() { return { val: 9 }; }";
+        let parked = runs
+            .debug_preview(PreviewWorkflowDebugRequest {
+                run_id: run_id.clone(),
+                selection: WorkflowDebugSelection::NodeRunId(member(1)),
+                base_revision: 2,
+                patch: vec![WorkflowDebugPatch::Replace {
+                    path: "/scriptConfig/source".into(),
+                    value: json!({"kind":"inline","code":parked_code}),
+                }],
+            })
+            .unwrap();
+        let parked_material = materials(Some(parked.preview_id.clone()));
+        let parked_fp = parked_material.scripts[0].fingerprint.clone().unwrap();
+        confirm(Some(parked.preview_id.clone()), parked_fp.clone()).unwrap();
+        let store = ora_db::workflow_debug::WorkflowDebugStore::new(runs.pool_for_test().clone());
+        store
+            .claim(&fixture.commit_request(&parked, "parked-member"))
+            .unwrap();
+        db.execute(
+            "UPDATE workflow_runs SET run_status=3,error='independent failure' WHERE id=?1",
+            [&run_id],
+        )
+        .unwrap();
+        db.execute("UPDATE workflow_node_runs SET status=3,error='independent failure' WHERE run_id=?1 AND node_id='independent' AND is_deleted=0", [&run_id]).unwrap();
+        let now = 1_000;
+        store
+            .apply_after_stop(&run_id, "parked-member", now, |tx, preview| {
+                crate::workflow::run::debug::strategy::settle(tx, &run_id, now, preview)
+            })
+            .unwrap();
+        assert_eq!(fixture.wait_for_terminal().await, WorkflowRunStatus::Failed);
+        assert_eq!(db.execute("DELETE FROM workflow_script_confirmations WHERE workflow_id=?1 AND node_id='member' AND fingerprint=?2", rusqlite::params![seeded.workflow_id,parked_fp]).unwrap(),1);
+        drop(db);
+        let continued = runs
+            .preview_script_confirmation(PreviewWorkflowRunScriptConfirmationRequest {
+                run_id: run_id.clone(),
+                intent: Some(ora_contracts::WorkflowRunScriptConfirmationIntent::Resume),
+                snapshot_id: None,
+                preview_id: None,
+            })
+            .unwrap();
+        assert_eq!(continued.scripts.len(), 1);
+        assert_eq!(
+            continued.scripts[0].inline_code.as_deref(),
+            Some(parked_code)
+        );
+        assert!(!continued.scripts[0].confirmed);
+        assert_eq!(
+            resume().unwrap_err().public_error().code(),
+            "workflow_script_origin_blocked"
+        );
+        runs.confirm_scripts(ConfirmWorkflowRunScriptsRequest {
+            run_id: run_id.clone(),
+            intent: Some(ora_contracts::WorkflowRunScriptConfirmationIntent::Resume),
+            snapshot_id: None,
+            preview_id: None,
+            confirmations: vec![WorkflowScriptNodeConfirmation {
+                node_id: "member".into(),
+                fingerprint: parked_fp,
+            }],
+        })
+        .unwrap();
+        runs.set_interpreter_probe_for_test(|runtime| match runtime {
+            ScriptRuntime::JavaScript => Err(AdapterError::InterpreterNotFound {
+                runtime: "javascript",
+            }),
+            other => always_available_interpreter(other),
+        });
+        assert_eq!(
+            resume().unwrap_err().public_error().code(),
+            "workflow_script_interpreter_not_found"
+        );
+        runs.set_interpreter_probe_for_test(always_available_interpreter);
+        resume().unwrap();
+        assert_eq!(
+            fixture.wait_for_terminal().await,
+            WorkflowRunStatus::Succeeded
+        );
+        let recovered = runs
+            .get(GetWorkflowRunRequest {
+                run_id: run_id.clone(),
+            })
+            .unwrap();
+        assert_eq!(
+            recovered
+                .nodes
+                .iter()
+                .find(|node| node.node_id == "iter")
+                .unwrap()
+                .id,
+            new_owner
+        );
+        let recovered_outputs = recovered
+            .nodes
+            .iter()
+            .filter(|node| {
+                node.node_id == "member" && node.iteration.is_some_and(|index| index >= 1)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(recovered_outputs.len(), 2);
+        assert!(recovered_outputs.iter().all(|node| {
+            node.output
+                .as_deref()
+                .is_some_and(|output| output.contains('9'))
+        }));
     });
 }
 
@@ -364,5 +623,59 @@ require('fs').writeFileSync(process.env.ORA_OUTPUT_FILE, JSON.stringify({val:'or
                     .as_deref()
                     .is_some_and(|output| output.contains("original-path"))
         }));
+    });
+}
+/// Bindings must be valid at the selected attempt's recorded input position.
+#[test]
+fn debug_preview_reports_invalid_script_input_binding_path() {
+    run_test(async {
+        let fixture = start_confirmed_inline_script_run(WorkflowOrigin::Unknown).await;
+        let selected = fixture
+            .runs
+            .get(GetWorkflowRunRequest {
+                run_id: fixture.run_id.clone(),
+            })
+            .unwrap()
+            .nodes
+            .into_iter()
+            .find(|node| node.node_id == "s1")
+            .unwrap()
+            .id;
+        for selector in [
+            json!(["missing", "value"]),
+            json!(["start", "input", "missing"]),
+        ] {
+            let err = fixture
+                .runs
+                .debug_preview(PreviewWorkflowDebugRequest {
+                    run_id: fixture.run_id.clone(),
+                    selection: WorkflowDebugSelection::NodeRunId(selected.clone()),
+                    base_revision: 0,
+                    patch: vec![WorkflowDebugPatch::Replace {
+                        path: "/scriptConfig/inputs".into(),
+                        value: json!([{"name":"arg","variableSelector":selector}]),
+                    }],
+                })
+                .unwrap_err();
+            assert!(
+                matches!(err.public_error(), ora_contracts::PublicError::WorkflowDebugPatchInvalid(params) if params.path == "/scriptConfig/inputs"),
+                "{err:?}"
+            );
+        }
+        let err = fixture
+            .runs
+            .debug_preview(PreviewWorkflowDebugRequest {
+                run_id: fixture.run_id.clone(),
+                selection: WorkflowDebugSelection::NodeRunId(selected),
+                base_revision: 0,
+                patch: vec![WorkflowDebugPatch::Replace {
+                    path: "/scriptConfig/env".into(),
+                    value: json!({"CUSTOM":"example"}),
+                }],
+            })
+            .unwrap_err();
+        assert!(
+            matches!(err.public_error(), ora_contracts::PublicError::WorkflowDebugPatchInvalid(params) if params.path == "/scriptConfig/env")
+        );
     });
 }
