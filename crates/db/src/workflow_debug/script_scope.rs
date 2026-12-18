@@ -382,14 +382,19 @@ pub(crate) fn enumerate_live_run_scripts(
     run_id: &str,
     target_snapshot_id: Option<&str>,
 ) -> Result<Vec<EffectiveScriptEntry>, DatabaseError> {
-    let (current_snapshot_id, root_scope_id, raw_graph): (String, String, String) = db.query_row(
-        "SELECT r.snapshot_id, root.scope_id, snap.graph
+    let (current_snapshot_id, root_scope_id, raw_graph, raw_payload): (
+        String,
+        String,
+        String,
+        Option<String>,
+    ) = db.query_row(
+        "SELECT r.snapshot_id, root.scope_id, snap.graph, r.payload
          FROM workflow_runs r
          JOIN workflow_run_root_scopes root ON root.run_id = r.id
          JOIN workflow_snapshots snap ON snap.id = r.snapshot_id
          WHERE r.id = ?1",
         [run_id],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
     )?;
 
     // Switching to another published snapshot starts a fresh configuration baseline (D4).
@@ -416,6 +421,11 @@ pub(crate) fn enumerate_live_run_scripts(
     let attempts = crate::repository::list_node_runs(db, &run)?;
     let scopes = crate::repository::list_rounds(db, &run)?;
 
+    let payload: ora_application::WorkflowRunPayload = raw_payload
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()?
+        .unwrap_or_default();
     let mut settled_root_nodes = BTreeSet::new();
     let mut live_containers: BTreeMap<&str, &str> = BTreeMap::new();
     for attempt in &attempts {
@@ -449,11 +459,34 @@ pub(crate) fn enumerate_live_run_scripts(
                 }
                 if let Some(&container_id) = live_containers.get(owner) {
                     let mut breakpoints = BTreeSet::new();
-                    breakpoints.insert(0_u32);
+                    // A retained iteration prefix is already settled. Its old script revisions
+                    // must not block admission of the suffix after a debug edit or recovery.
+                    let start_index = payload
+                        .iteration_ledger(owner)
+                        .and_then(|ledger| ledger.last_key_value())
+                        .map_or(0, |(index, _)| index.saturating_add(1));
+                    let end_index = top_graph
+                        .node(owner)
+                        .and_then(|owner| owner.iteration_config.as_ref())
+                        .and_then(|config| {
+                            payload
+                                .variable_pool
+                                .resolve(&config.iterator_selector)
+                                .ok()
+                                .flatten()
+                        })
+                        .and_then(Value::as_array)
+                        .map(Vec::len);
+                    if end_index.is_some_and(|end| start_index as usize >= end) {
+                        continue;
+                    }
+                    breakpoints.insert(start_index);
                     for op in &ops {
                         if op.node_id == node.id
                             && op.container_node_run_id.as_deref() == Some(container_id)
                             && let Some(idx) = op.index
+                            && idx >= start_index
+                            && end_index.is_none_or(|end| (idx as usize) < end)
                         {
                             breakpoints.insert(idx);
                         }
