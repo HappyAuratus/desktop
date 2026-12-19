@@ -389,31 +389,38 @@ pub(crate) fn enumerate_live_run_scripts(
     let base_json = parse_and_normalize_graph(&raw_graph)?;
     let top_graph = replay_in_memory(&base_json, &ops, None, None, None)?;
 
-    let run = ora_domain::WorkflowRunId::new(run_id.to_owned());
-    let attempts = crate::repository::list_node_runs(db, &run)?;
-    let scopes = crate::repository::list_rounds(db, &run)?;
-
+    // The scheduler only needs root settlement and live container identities here. The
+    // foreach ledger shares the root scope, so constrain both run and iteration through
+    // the existing iteration index instead of materializing every member's payload.
+    let mut stmt = db.prepare(
+        "SELECT id, node_id, node_type, status
+         FROM workflow_node_runs INDEXED BY idx_workflow_node_runs_iteration
+         WHERE run_id = ?1 AND iteration IS NULL AND scope_id = ?2 AND is_deleted = 0
+         ORDER BY created_at, id",
+    )?;
+    let mut rows = stmt.query(params![run_id, root_scope_id])?;
     let mut settled_root_nodes = BTreeSet::new();
-    let mut live_containers: BTreeMap<&str, &str> = BTreeMap::new();
-    for attempt in &attempts {
-        if attempt.scope_id.as_ref() != root_scope_id {
-            continue;
+    let mut live_containers = BTreeMap::new();
+    while let Some(row) = rows.next()? {
+        let id: String = row.get(0)?;
+        let node_id: String = row.get(1)?;
+        let node_type: String = row.get(2)?;
+        let status = WorkflowNodeStatus::from_database_value(row.get(3)?)?;
+        if matches!(
+            status,
+            WorkflowNodeStatus::Succeeded | WorkflowNodeStatus::FailedHandled
+        ) {
+            settled_root_nodes.insert(node_id.clone());
         }
-        if attempt.iteration.is_none()
-            && matches!(
-                attempt.status,
-                WorkflowNodeStatus::Succeeded | WorkflowNodeStatus::FailedHandled
+        if matches!(node_type.as_str(), "iteration" | "loop")
+            && !matches!(
+                status,
+                WorkflowNodeStatus::Succeeded
+                    | WorkflowNodeStatus::Failed
+                    | WorkflowNodeStatus::Cancelled
             )
         {
-            settled_root_nodes.insert(attempt.node_id.as_str());
-        }
-        if attempt.iteration.is_none()
-            && matches!(attempt.node_type.as_str(), "iteration" | "loop")
-            && attempt.status != WorkflowNodeStatus::Succeeded
-            && attempt.status != WorkflowNodeStatus::Failed
-            && attempt.status != WorkflowNodeStatus::Cancelled
-        {
-            live_containers.insert(attempt.node_id.as_str(), attempt.id.as_ref());
+            live_containers.insert(node_id, id);
         }
     }
 
@@ -424,7 +431,10 @@ pub(crate) fn enumerate_live_run_scripts(
                 if settled_root_nodes.contains(owner) {
                     continue;
                 }
-                if let Some(&container_id) = live_containers.get(owner) {
+                // With no revisions, every item has the already-parsed top-level config.
+                if let Some(container_id) = live_containers.get(owner).map(String::as_str)
+                    && !ops.is_empty()
+                {
                     let mut breakpoints = BTreeSet::new();
                     breakpoints.insert(0_u32);
                     for op in &ops {
@@ -472,14 +482,18 @@ pub(crate) fn enumerate_live_run_scripts(
             if settled_root_nodes.contains(node.id.as_str()) {
                 continue;
             }
-            let live_loop = live_containers.get(node.id.as_str()).copied();
-            let active_round = live_loop.and_then(|cid| {
-                scopes
-                    .iter()
-                    .filter(|s| s.parent_loop_node_run_id.as_ref() == cid)
-                    .map(|s| s.round_index)
-                    .max()
-            });
+            let live_loop = live_containers.get(node.id.as_str()).map(String::as_str);
+            // The unique (parent, round_index) index supplies the latest round directly;
+            // historical scope payloads and unrelated loop rounds do not participate.
+            let active_round: Option<u32> = match live_loop {
+                Some(container_id) if !ops.is_empty() => db.query_row(
+                    "SELECT MAX(round_index) FROM workflow_execution_scopes
+                     WHERE parent_loop_node_run_id = ?1 AND run_id = ?2",
+                    params![container_id, run_id],
+                    |row| row.get(0),
+                )?,
+                _ => None,
+            };
             for member in body.nodes() {
                 if member.node_type != NodeType::Script {
                     continue;
