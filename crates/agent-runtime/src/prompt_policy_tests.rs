@@ -17,6 +17,9 @@ mod turn_failure_paths_tests;
 #[path = "prompt_policy_tests/wait_stops.rs"]
 mod wait_stops;
 
+#[path = "prompt_policy_tests/load_follower_pause.rs"]
+mod load_follower_pause;
+
 use super::*;
 use crate::host::SessionStore;
 use crate::session_setup::LiveMcpState;
