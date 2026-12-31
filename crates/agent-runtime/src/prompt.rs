@@ -58,6 +58,8 @@ enum PromptSource<'a> {
 pub(crate) struct RecordedTurn {
     /// First delivery token is host state only: never send it to ACP or record it in history.
     pub(crate) managed_intent_id: Option<String>,
+    /// A named first-send choice must still be confirmed after provider attachment.
+    pub(crate) managed_model: Option<Box<str>>,
     pub(crate) workflow: bool,
     pub(crate) allow_rebuild: bool,
     /// The blocks to record when they differ from the prompt the agent receives.
@@ -221,6 +223,11 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
         }
         let prompt = request.prompt;
         let record_prompt = RecordedTurn {
+            managed_model: request
+                .managed_intent_id
+                .as_ref()
+                .and(request.model.as_deref())
+                .map(Box::from),
             managed_intent_id: request.managed_intent_id,
             allow_rebuild: matches!(
                 source,
