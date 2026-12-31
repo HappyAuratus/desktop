@@ -16,16 +16,16 @@ struct Entry {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct Preview {
+pub(crate) struct Preview {
     // Pin the original object across confirmation, including on filesystems that reuse IDs.
     original: PhysicalDirectory,
     entries: BTreeMap<PathBuf, Entry>,
-    pub(super) files: usize,
-    pub(super) bytes: u64,
+    pub(crate) files: usize,
+    pub(crate) bytes: u64,
 }
 
 /// Require a complete inventory. Storage estimates may skip links, a recycle preview cannot.
-pub(super) fn preview(root: &Path, relative: &str, expected: &str) -> io::Result<Preview> {
+pub(crate) fn preview(root: &Path, relative: &str, expected: &str) -> io::Result<Preview> {
     let path = checked_path(root, relative)?;
     let result = inventory(&path, expected, 50_000)?;
     if identity(&checked_path(root, relative)?)? != expected {
@@ -89,13 +89,13 @@ fn inventory(path: &Path, expected: &str, limit: usize) -> io::Result<Preview> {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum Interrupted {
+pub(crate) enum Interrupted {
     Retained,
     NeedsVerification,
 }
 
 /// Only pending intents reach this check. A missing path cannot prove a successful move.
-pub(super) fn reconcile(root: &Path, relative: &str, expected: &str) -> Interrupted {
+pub(crate) fn reconcile(root: &Path, relative: &str, expected: &str) -> Interrupted {
     if checked_path(root, relative)
         .and_then(|p| identity(&p))
         .is_ok_and(|actual| actual == expected)

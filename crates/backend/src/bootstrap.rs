@@ -152,6 +152,15 @@ impl Backend {
         } = DatabaseBootstrapper::system()
             .bootstrap_database(&DatabaseLocation::path(&database_path), &catalog)
             .map_err(BackendBootstrapError::Database)?;
+        let chats = paths.home_directory.join("chats");
+        let pool =
+            pool.with_managed_paths(&paths.app_data_directory, &paths.relative_path_base, &chats);
+        // Startup can settle an interrupted move, but has no access to a recycle adapter.
+        pool.reconcile_recycles(|record| {
+            use crate::managed_chat::recycle::{Interrupted, reconcile};
+            reconcile(&chats, &record.relative_path, &record.identity) == Interrupted::Retained
+        })
+        .map_err(BackendBootstrapError::Database)?;
         // Reclaim interrupted branch-snapshot files before any session actor can read history.
         crate::session_history::cleanup_uncommitted_session_history(&pool, &sessions_root);
         let settings = Arc::new(Settings::new(pool.clone()));

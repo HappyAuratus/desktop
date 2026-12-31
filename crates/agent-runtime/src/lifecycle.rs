@@ -55,7 +55,24 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
     pub async fn delete_entry(
         &self,
         id: &str,
+        expected: Vec<(String, bool)>,
+    ) -> Result<DeleteSessionResponse, RuntimeError> {
+        self.delete_entry_with(id, expected, |entry, expected, now| {
+            self.inner
+                .store
+                .delete_versions(entry, expected, now)
+                .map_err(|e| RuntimeError::internal("delete entry", e))
+        })
+        .await
+    }
+
+    /// The host can extend the tombstone transaction after actors stop. File moves must
+    /// wait until this method returns and releases the session lifecycle lock.
+    pub async fn delete_entry_with(
+        &self,
+        id: &str,
         mut expected: Vec<(String, bool)>,
+        commit: impl FnOnce(&str, &[(String, bool)], i64) -> Result<bool, RuntimeError>,
     ) -> Result<DeleteSessionResponse, RuntimeError> {
         let _guard = self.inner.lifecycle.lock().await;
         let target = self.find_session(id)?;
@@ -82,12 +99,7 @@ impl<H: AgentRuntimeHost> AgentRuntimeManager<H> {
                 self.stop_actor(actor).await?;
             }
         }
-        if !self
-            .inner
-            .store
-            .delete_versions(entry, &expected, self.inner.clock.now_timestamp_millis())
-            .map_err(|e| RuntimeError::internal("delete entry", e))?
-        {
+        if !commit(entry, &expected, self.inner.clock.now_timestamp_millis())? {
             return Err(session_busy());
         }
         for member in members {

@@ -372,3 +372,6 @@ fn managed_chat_recovery_keeps_workspace_and_rejects_stale_identity_and_busy_dir
         );
     });
 }
+
+#[path = "recycle_tests.rs"]
+mod recycle_tests;

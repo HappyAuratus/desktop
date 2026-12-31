@@ -1,5 +1,5 @@
 //! Desktop-owned local directories. No operation here removes a user's files.
-mod recycle;
+pub(crate) mod recycle;
 use crate::BackendError;
 use crate::task::workspace_unavailable;
 use ora_contracts::{ManagedChatInfo, ManagedDirectoryState};

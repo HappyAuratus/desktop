@@ -15,6 +15,7 @@ use std::sync::Arc;
 pub(crate) mod bindings;
 mod export_context;
 mod managed;
+mod recycle;
 mod selected_skills;
 pub use export_context::{SessionExportContext, SessionPromptInactivity};
 #[cfg(test)]

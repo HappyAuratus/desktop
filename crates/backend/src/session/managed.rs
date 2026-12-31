@@ -117,7 +117,24 @@ impl Sessions {
         .await
         .map_err(|e| BackendError::internal("chat inventory", e))?
         .map_err(db)?;
+        let recycle_results = if request.measure == Some(true) {
+            Some(
+                self.pool
+                    .recycle_records()
+                    .map_err(db)?
+                    .into_iter()
+                    .map(|r| ManagedRecycleResult {
+                        workspace_id: r.workspace_id,
+                        relative_path: r.relative_path,
+                        state: r.state,
+                    })
+                    .collect(),
+            )
+        } else {
+            None
+        };
         Ok(ListManagedResponse {
+            recycle_results,
             chats,
             permissions: self.app_events.managed_permissions(),
             auto_allow_session_ids: self.agent_runtime.managed_auto_allow_sessions()?,
