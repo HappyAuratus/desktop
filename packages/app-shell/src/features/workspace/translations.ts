@@ -14,6 +14,11 @@ export const workspaceTranslations = {
     "managed.remove": "移除",
     "managed.unavailable": "目标不可用，已暂停发送。",
     "managed.storage": "聊天文件",
+    "managed.recycle.pending": "正在核对回收结果",
+    "managed.recycle.retained": "文件已保留",
+    "managed.recycle.needsVerification":
+      "文件状态待核实，请检查原目录和系统回收站",
+    "managed.recycle.recycled": "已移至系统回收站",
     "managed.keep": "仅删除聊天记录。独立分支和文件将保留。",
     "managed.created": "创建",
     "managed.last": "最后使用",
@@ -232,6 +237,11 @@ export const workspaceTranslations = {
     "managed.remove": "Remove",
     "managed.unavailable": "Target unavailable. Sending is paused.",
     "managed.storage": "Chat files",
+    "managed.recycle.pending": "Checking recycle status",
+    "managed.recycle.retained": "Files retained",
+    "managed.recycle.needsVerification":
+      "Check the original folder and system trash to verify the files",
+    "managed.recycle.recycled": "Moved to system trash",
     "managed.keep":
       "Only the chat history will be deleted. Independent branches and files will be kept.",
     "managed.created": "Created",

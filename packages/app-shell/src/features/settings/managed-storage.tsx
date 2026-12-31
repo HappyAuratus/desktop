@@ -20,10 +20,21 @@ export function ManagedStorage() {
       <p className="text-xs text-muted-foreground">{t("managed.keep")}</p>
       {list.isLoading && <p>{t("sidebar.loading")}</p>}
       {list.isError && (
-        <Button variant="ghost" onClick={() => void list.refetch()}>
+        <Button
+          variant="ghost"
+          onClick={() => void list.refetch()}
+        >
           {t("managed.retry")}
         </Button>
       )}
+      {list.data?.recycleResults?.map((result) => (
+        <div key={result.workspaceId} className="border-t py-2 text-xs">
+          <p data-selectable className="break-all">{result.relativePath}</p>
+          <p className="text-muted-foreground">
+            {t(`managed.recycle.${result.state}`)}
+          </p>
+        </div>
+      ))}
       {list.data?.chats.map((c) => (
         <div
           key={c.workspaceId}
@@ -34,8 +45,10 @@ export function ManagedStorage() {
               {c.path ?? c.relativePath}
             </p>
             <p className="text-muted-foreground">
-              {t("managed.created")} {new Date(c.createdAt).toLocaleString()} ·{" "}
-              {t("managed.last")} {new Date(c.updatedAt).toLocaleString()} ·{" "}
+              {t("managed.created")} {new Date(c.createdAt).toLocaleString()} ·
+              {" "}
+              {t("managed.last")} {new Date(c.updatedAt).toLocaleString()} ·
+              {" "}
               {c.size === null ? "—" : c.size.toLocaleString() + " B"}
             </p>
           </div>
