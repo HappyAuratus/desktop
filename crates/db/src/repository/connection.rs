@@ -11,6 +11,7 @@ const BUSY_TIMEOUT_MILLIS: u64 = 5_000;
 #[derive(Clone, Debug)]
 pub struct RepositoryPool {
     inner: Pool<SqliteConnectionManager>,
+    pub(super) managed_paths: Option<std::sync::Arc<super::recycle::Paths>>,
 }
 
 impl RepositoryPool {
@@ -26,7 +27,10 @@ impl RepositoryPool {
             builder.build(manager)?
         };
 
-        Ok(Self { inner })
+        Ok(Self {
+            inner,
+            managed_paths: None,
+        })
     }
 
     /// Holds a real pooled connection while a test controls when contention ends.

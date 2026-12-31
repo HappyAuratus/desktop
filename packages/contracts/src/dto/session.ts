@@ -225,6 +225,7 @@ export type GetSessionResponse = { session: Session };
 export type ListManagedRequest = { measure?: boolean };
 
 export type ListManagedResponse = {
+  recycleResults?: Array<ManagedRecycleResult>;
   chats: Array<ManagedChatInfo>;
   permissions: Array<ManagedPermission>;
   autoAllowSessionIds: Array<string>;
@@ -309,6 +310,12 @@ export type ManagedDirectoryState =
 export type ManagedPermission = {
   sessionId: string;
   request: SessionPermissionRequest;
+};
+
+export type ManagedRecycleResult = {
+  workspaceId: string;
+  relativePath: string;
+  state: RecycleOutcome;
 };
 
 /**
@@ -402,6 +409,12 @@ export type RecoverManagedRequest = {
   workspaceId: string;
   identity: string | null;
 };
+
+export type RecycleOutcome =
+  | "pending"
+  | "retained"
+  | "needsVerification"
+  | "recycled";
 
 /**
  * Renames one persisted session with a user-supplied display title.

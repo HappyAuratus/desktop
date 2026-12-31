@@ -87,9 +87,31 @@ pub struct ManagedPermission {
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "session.ts")]
 pub struct ListManagedResponse {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub recycle_results: Option<Vec<ManagedRecycleResult>>,
     pub chats: Vec<ManagedChatInfo>,
     pub permissions: Vec<ManagedPermission>,
     pub auto_allow_session_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "session.ts")]
+pub struct ManagedRecycleResult {
+    pub workspace_id: String,
+    pub relative_path: String,
+    pub state: RecycleOutcome,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "session.ts")]
+pub enum RecycleOutcome {
+    Pending,
+    Retained,
+    NeedsVerification,
+    Recycled,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -122,6 +144,8 @@ pub(super) fn export(config: &ts_rs::Config) -> Result<(), ts_rs::ExportError> {
     SetManagedAutoAllowResponse::export(config)?;
     ListManagedRequest::export(config)?;
     ManagedPermission::export(config)?;
+    ManagedRecycleResult::export(config)?;
+    RecycleOutcome::export(config)?;
     ListManagedResponse::export(config)?;
     ManagedChatInfo::export(config)?;
     ManagedDirectoryState::export(config)?;

@@ -1,6 +1,8 @@
 mod agent_definition;
 mod cascade;
 mod connection;
+mod recycle;
+pub use recycle::{RecycleClaim, RecycleOutcome, RecycleRecord};
 mod git_cleanup_job;
 mod marketplace_source;
 mod pack_installation;

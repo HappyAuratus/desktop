@@ -49,13 +49,30 @@ impl<Clock: TimestampSource> TaskWorkspaceCommit for SqliteTaskWorkspaceReposito
         worktree: &Worktree,
         lease_id: &WorktreeProvisioningLeaseId,
     ) -> Result<WorkspaceCommitOutcome, RepositoryError> {
+        let checkout = self
+            .pool
+            .checkout(lease_id.as_ref())
+            .map_err(RepositoryError::new)?;
+        let _registration = self
+            .pool
+            .registration(checkout.as_deref())
+            .map_err(RepositoryError::new)?;
         self.pool
             .with_connection_mut(|connection| {
                 let transaction = Transaction::new(connection, TransactionBehavior::Immediate)?;
                 if !project_visible(&transaction, task.project_id.as_ref())? {
                     return Ok(WorkspaceCommitOutcome::ProjectNotVisible);
                 }
-                commit_worktree_task_rows(&transaction, task, worktree, lease_id)?;
+                commit_worktree_task_rows(
+                    &transaction,
+                    task,
+                    worktree,
+                    lease_id,
+                    checkout.as_deref(),
+                )?;
+                if let Some(path) = &checkout {
+                    self.pool.retain_registered(&transaction, path)?;
+                }
                 transaction.commit()?;
                 Ok(WorkspaceCommitOutcome::Committed)
             })
@@ -77,6 +94,14 @@ impl<Clock: TimestampSource> TaskWorkspaceCommit for SqliteTaskWorkspaceReposito
         lease_id: &WorktreeProvisioningLeaseId,
         run_link: &ScheduledRunWorktreeLink,
     ) -> Result<WorkspaceCommitOutcome, RepositoryError> {
+        let checkout = self
+            .pool
+            .checkout(lease_id.as_ref())
+            .map_err(RepositoryError::new)?;
+        let _registration = self
+            .pool
+            .registration(checkout.as_deref())
+            .map_err(RepositoryError::new)?;
         self.pool
             .with_connection_mut(|connection| {
                 let transaction = Transaction::new(connection, TransactionBehavior::Immediate)?;
@@ -100,7 +125,16 @@ impl<Clock: TimestampSource> TaskWorkspaceCommit for SqliteTaskWorkspaceReposito
                 if bound != 1 {
                     return Ok(WorkspaceCommitOutcome::RunNotAdmissible);
                 }
-                commit_worktree_task_rows(&transaction, task, worktree, lease_id)?;
+                commit_worktree_task_rows(
+                    &transaction,
+                    task,
+                    worktree,
+                    lease_id,
+                    checkout.as_deref(),
+                )?;
+                if let Some(path) = &checkout {
+                    self.pool.retain_registered(&transaction, path)?;
+                }
                 transaction.commit()?;
                 Ok(WorkspaceCommitOutcome::Committed)
             })
@@ -116,12 +150,18 @@ fn commit_worktree_task_rows(
     task: &Task,
     worktree: &Worktree,
     lease_id: &WorktreeProvisioningLeaseId,
+    expected: Option<&str>,
 ) -> Result<(), crate::DatabaseError> {
     let checkout_root = transaction.query_row(
         "SELECT checkout_root FROM worktree_provisioning_leases WHERE id = ?1",
         params![lease_id.as_ref()],
         |row| row.get::<_, String>(0),
     )?;
+    if expected.is_some_and(|path| path != checkout_root) {
+        return Err(crate::DatabaseError::ManagedRegistration(
+            std::io::Error::other("checkout changed"),
+        ));
+    }
     let workspace = Workspace::new(
         task.workspace_id.clone(),
         task.project_id.clone(),

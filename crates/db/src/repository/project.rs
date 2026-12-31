@@ -25,6 +25,13 @@ impl ProjectRepository for SqliteProjectRepository {
         project: Project,
         main_workspace_location: WorkspaceLocation,
     ) -> Result<Project, RepositoryError> {
+        let _registration = match &main_workspace_location {
+            WorkspaceLocation::LocalFilesystem { path } => self
+                .pool
+                .registration(Some(path))
+                .map_err(RepositoryError::new)?,
+            _ => None,
+        };
         self.pool
             .with_connection_mut(|connection| {
                 let transaction = Transaction::new(connection, TransactionBehavior::Immediate)?;
@@ -85,6 +92,9 @@ impl ProjectRepository for SqliteProjectRepository {
                         project.audit_fields.updated_at,
                     ],
                 )?;
+                if let WorkspaceLocation::LocalFilesystem {path}=&main_workspace_location {
+                    self.pool.retain_registered(&transaction,path)?;
+                }
                 transaction.commit()?;
 
                 Ok(project)

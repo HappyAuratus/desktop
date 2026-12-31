@@ -41,6 +41,18 @@ impl SqliteSessionRepository {
         expected: &[(String, bool)],
         now: i64,
     ) -> Result<bool, RepositoryError> {
+        self.delete_with_recycle(entry, expected, now, None)
+            .map(|(deleted, _)| deleted)
+    }
+
+    /// Tombstone the confirmed versions and optionally retire the last workspace atomically.
+    pub fn delete_with_recycle(
+        &self,
+        entry: &str,
+        expected: &[(String, bool)],
+        now: i64,
+        claim: Option<&super::RecycleClaim>,
+    ) -> Result<(bool, bool), RepositoryError> {
         self.pool
             .with_connection_mut(|db| {
                 let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -54,7 +66,12 @@ impl SqliteSessionRepository {
                     .query_map([entry], |r| Ok((r.get(0)?, r.get(1)?)))?
                     .collect::<rusqlite::Result<Vec<(String, bool)>>>()?;
                 if actual.is_empty() || actual != expected {
-                    return Ok(false);
+                    return Ok((false, false));
+                }
+                if let Some(c) = claim
+                    && !c.matches(&tx, entry)?
+                {
+                    return Ok((false, false));
                 }
                 for (id, _) in actual {
                     tx.execute(
@@ -66,8 +83,13 @@ impl SqliteSessionRepository {
                         params![id, now],
                     )?;
                 }
+                let staged = if let Some(c) = claim {
+                    c.stage(&tx)?
+                } else {
+                    false
+                };
                 tx.commit()?;
-                Ok(true)
+                Ok((true, staged))
             })
             .map_err(session_repository_error_from_database)
     }

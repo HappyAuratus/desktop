@@ -31,6 +31,7 @@ impl SqliteWorktreeProvisioningLeaseRepository {
         &self,
         lease: &WorktreeProvisioningLease,
     ) -> Result<(), crate::DatabaseError> {
+        let _registration = self.pool.registration(Some(&lease.checkout_root))?;
         self.pool.with_connection(|connection| {
             connection.execute(
                 "INSERT INTO worktree_provisioning_leases (

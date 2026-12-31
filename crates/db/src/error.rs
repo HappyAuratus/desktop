@@ -23,6 +23,8 @@ impl fmt::Display for MigrationDirection {
 /// Describes failures that can occur while validating or reconciling database migrations.
 #[derive(Debug, Error)]
 pub enum DatabaseError {
+    #[error("managed chat registration or recycle verification failed")]
+    ManagedRegistration(#[source] std::io::Error),
     #[error("the workflow that owns this run was deleted")]
     WorkflowRunWorkflowDeleted,
     #[error("cannot apply the confirmed foreach projection: {0}")]

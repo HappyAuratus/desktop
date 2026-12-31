@@ -384,3 +384,65 @@ fn managed_chat_branches_keep_their_directory_and_never_reclassify_a_deleted_pro
         );
     });
 }
+
+/// Simulate a failure after tombstoning and an independent branch created after preview.
+#[test]
+fn managed_chat_recycle_rolls_back_and_counts_a_late_branch() {
+    use ora_domain::{SessionForkKind, SessionForkMode, SessionLineage};
+    with_trace_logging(|| {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("a/work")).unwrap();
+        let pool = DatabaseBootstrapper::new(SystemTimestampSource)
+            .bootstrap_repository_pool(
+                &DatabaseLocation::path(root.join("db")),
+                &default_migration_catalog().unwrap(),
+            )
+            .unwrap()
+            .with_managed_paths(root, root, root);
+        let ws = SqliteWorkspaceRepository::new(pool.clone());
+        let sessions = SqliteSessionRepository::new(pool.clone());
+        let chat = ws.create_managed("intent", "w", "a/work", "first").unwrap();
+        sessions.create_session(session("root", "w")).unwrap();
+        assert!(ws.mark_managed_sending("intent", "root").unwrap());
+        ws.mark_managed_accepted("intent", "root").unwrap();
+        let claim = pool
+            .claim_recycle(&chat, pool.registration_epoch().unwrap())
+            .unwrap()
+            .unwrap();
+        let delete = |accepted| {
+            sessions.delete_with_recycle("root", &[("root".into(), accepted)], 60, Some(&claim))
+        };
+        assert_eq!(delete(true).unwrap(), (false, false));
+        pool.with_connection(|db|{
+            db.execute_batch("CREATE TRIGGER abort_recycle BEFORE INSERT ON managed_recycle BEGIN SELECT RAISE(ABORT,'interrupt'); END;")?;
+            Ok(())
+        }).unwrap();
+        assert!(delete(false).is_err());
+        assert_eq!(ws.managed_session_ids("w").unwrap(), ["root"]);
+        assert!(sessions.pending_history_cleanup().unwrap().is_empty());
+        assert!(pool.recycle_records().unwrap().is_empty());
+        pool.with_connection(|db| {
+            db.execute_batch("DROP TRIGGER abort_recycle;")?;
+            Ok(())
+        })
+        .unwrap();
+        sessions
+            .create_session(session("branch", "w").with_lineage(SessionLineage {
+                root_session_id: "root".into(),
+                parent_session_id: "root".into(),
+                fork_turn: None,
+                title_turn: None,
+                fork_from_seq: 1,
+                cutoff_seq: 1,
+                fork_mode: SessionForkMode::TranscriptRebuild,
+                fork_kind: SessionForkKind::AfterTurn,
+                source_ranges: vec![],
+            }))
+            .unwrap();
+        assert_eq!(delete(false).unwrap(), (true, false));
+        assert_eq!(ws.managed_session_ids("w").unwrap(), ["branch"]);
+        assert!(!claim.commit_storage().unwrap());
+        assert!(pool.recycle_records().unwrap().is_empty());
+    });
+}
